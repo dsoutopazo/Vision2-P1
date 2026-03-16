@@ -110,7 +110,7 @@ class ViTFeatureExtractorApp:
         
         processor = ViTImageProcessor.from_pretrained(model_name)
         model = ViTModel.from_pretrained(model_name).to(device)
-        model.eval()
+        model.eval() #isso indica que o modelo está usando so as caracteristicas que ele ja aprendeu, não está treinando
 
         train_path = os.path.join(base_path, "train")
         root_dir = train_path if os.path.exists(train_path) else base_path
