@@ -26,9 +26,9 @@ class UnifiedSearchEngine:
         # Interface
         tk.Label(root, text="Buscador e Comparador Visual", font=('Arial', 14, 'bold')).pack(pady=15)
         
-        # Botão Indexar
-        tk.Button(root, text="1. Indexar Dataset (ViT, Swin, DINO)", command=self.index_data, 
-                  bg="#2196F3", fg="white", width=35, height=2).pack(pady=5)
+        # Botón para Cargar o Indexado
+        tk.Button(root, text="1. Cargar Base de Datos Rápida (indices.pkl)", command=self.load_cached_index, 
+                  bg="#2196F3", fg="white", width=40, height=2).pack(pady=5)
         
         # Frame de Busca
         search_frame = tk.LabelFrame(root, text="Busca Específica", padx=10, pady=10)
@@ -46,31 +46,16 @@ class UnifiedSearchEngine:
         self.processors = {k: AutoImageProcessor.from_pretrained(v) for k, v in self.model_names.items()}
         self.models = {k: AutoModel.from_pretrained(v).to(self.device).eval() for k, v in self.model_names.items()}
 
-    def index_data(self):
-        root_dir = filedialog.askdirectory(title="Selecione a pasta 'tiny-imagenet-200'")
-        if not root_dir: return
-        self.data = {"ViT": [], "Swin": [], "DINO": [], "labels": [], "paths": []}
-        train_path = os.path.join(root_dir, 'train') if os.path.exists(os.path.join(root_dir, 'train')) else root_dir
-        
-        classes = [d for d in os.listdir(train_path) if os.path.isdir(os.path.join(train_path, d))][:5]
-        for cls in classes:
-            cls_path = os.path.join(train_path, cls, 'images')
-            if not os.path.exists(cls_path): cls_path = os.path.join(train_path, cls)
-            for f in os.listdir(cls_path)[:5]:
-                img = Image.open(os.path.join(cls_path, f)).convert("RGB")
-                for k in self.model_names:
-                    inputs = self.processors[k](images=img, return_tensors="pt").to(self.device)
-                    with torch.no_grad():
-                        outputs = self.models[k](**inputs)
-                        if hasattr(outputs, 'last_hidden_state'):
-                            feat = outputs.last_hidden_state.mean(dim=1)
-                        else:
-                            feat = outputs[0].mean(dim=1)
-                        self.data[k].append(feat.squeeze(0).cpu())
-                self.data["labels"].append(cls)
-                self.data["paths"].append(os.path.join(cls_path, f))
-        for k in self.model_names: self.data[k] = torch.stack(self.data[k])
-        messagebox.showinfo("Sucesso", "Dataset indexado com sucesso!")
+    def load_cached_index(self):
+        import pickle
+        if not os.path.exists("indices.pkl"):
+            return messagebox.showerror("Erro", "O ficheiro 'indices.pkl' non existe. Executa primeiro 'creador_de_indices.py' para fabricalo.")
+        try:
+            with open("indices.pkl", "rb") as f:
+                self.data = pickle.load(f)
+            messagebox.showinfo("Éxito", f"O teu 'Data Warehouse' con {len(self.data['paths'])} imaxes visuais xa foi volcado en RAM en menos dun segundo!")
+        except Exception as e:
+            messagebox.showerror("Erro de lectura", f"Non se deron recuperadas as imaxes: {e}")
 
     def search(self, model_key):
         if len(self.data[model_key]) == 0: return messagebox.showwarning("Aviso", "Indexe antes!")
@@ -82,9 +67,16 @@ class UnifiedSearchEngine:
         with torch.no_grad():
             outputs = self.models[model_key](**inputs)
             if hasattr(outputs, 'last_hidden_state'):
-                q_feat_global = outputs.last_hidden_state.mean(dim=1).squeeze(0).cpu()
+                q_feats = outputs.last_hidden_state.squeeze(0).cpu()
             else:
-                q_feat_global = outputs[0].mean(dim=1).squeeze(0).cpu()
+                q_feats = outputs[0].squeeze(0).cpu()
+                
+            q_feat_global = q_feats.mean(dim=0)
+            
+            if model_key in ["ViT", "DINO"]:
+                q_spatial_feats = q_feats[1:]
+            else:
+                q_spatial_feats = q_feats
             
         sims = F.cosine_similarity(q_feat_global.unsqueeze(0), self.data[model_key])
         top_k = torch.topk(sims, 3)
@@ -124,14 +116,23 @@ class UnifiedSearchEngine:
                 
             if model_key in ["ViT", "DINO"]:
                 # Excluíndo CLS token
-                spatial_feats = r_feats[1:] 
-                grid_size = int(np.sqrt(spatial_feats.shape[0]))
+                r_spatial_feats = r_feats[1:] 
+                grid_size = int(np.sqrt(r_spatial_feats.shape[0]))
             else: # Swin
-                spatial_feats = r_feats
-                grid_size = int(np.sqrt(spatial_feats.shape[0]))
+                r_spatial_feats = r_feats
+                grid_size = int(np.sqrt(r_spatial_feats.shape[0]))
                 
-            # Calcular similitude espacial
-            sim_map = F.cosine_similarity(q_feat_global.unsqueeze(0), spatial_feats)
+            # Método 'Dense Patch Matching' para mapas de calor ultra-precisos:
+            # En lugar de usar a media global ou o token CLS (cuxa topoloxía ás veces dá a volta),
+            # comparamos TODAS AS ZONAS (parches) da imaxe de entrada contra todas as zonas da imaxe de saída.
+            # O que fai match brutal queda en VERMELLO porque son os obxectos esenciais compartidos.
+            
+            # Expandimos matrices para colisionar os parches (N, 1, 768) x (1, N, 768)
+            S = F.cosine_similarity(q_spatial_feats.unsqueeze(1), r_spatial_feats.unsqueeze(0), dim=2)
+            
+            # Para cada zona da imaxe recuperada, escollemos o seu mofelo da imaxe de consulta que mellor se lle pareza.
+            sim_map, _ = S.max(dim=0)
+            
             sim_map = sim_map.view(grid_size, grid_size).numpy()
             
             # Normalizar para mapa de calor

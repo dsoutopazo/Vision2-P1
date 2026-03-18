@@ -16,7 +16,13 @@ def load_class_names(first_word_only=True, word_file_path=None):
         raise ValueError("word_file_path e requerido")
     mapping = {}
     if not os.path.exists(word_file_path):
-        return mapping
+        # Por se o usuario selecciona a carpeta 'train' no canto da carpeta pai
+        word_file_path_parent = os.path.join(os.path.dirname(os.path.dirname(word_file_path)), "words.txt")
+        if os.path.exists(word_file_path_parent):
+            word_file_path = word_file_path_parent
+        else:
+            print(f"Aviso: Non se atopou {word_file_path} nin na carpeta pai.")
+            return mapping
     with open(word_file_path, "r", encoding="utf-8") as f:
         for line in f:
             parts = line.strip().split("\t")
